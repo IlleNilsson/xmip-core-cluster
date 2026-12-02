@@ -3,7 +3,8 @@
 //! each, and nothing its filter refuses crosses; a node that goes down is
 //! said to be unheard and is heard again when it is back; a node that
 //! joins is followed. Two and three nodes in this process, each its own
-//! hub on its own sync listener, over Xmip's mutual TLS.
+//! hub on its own sync listener, over Xmip's mutual TLS; and a sync
+//! listener held to its counts against peers that hold it up.
 
 #[path = "sync/test_cluster.rs"]
 mod test_cluster;
@@ -13,6 +14,7 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use net::fixture::holding::{Dribbling, closed, silent};
 use node::Capability;
 use test_cluster::{
     Authority, Roster, TestNode, drained, failures, name, node, silent_member, until,
@@ -261,4 +263,49 @@ fn a_link_is_not_an_event_subscription_an_operator_lists_or_acts_on() {
     let listed = one.hub.standing(&node(&name(0)));
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].delivered, 1);
+}
+
+/// The sync listener held to its counts and its handshake's deadline in
+/// all (`[tuning] sync_connections`, `sync_handshakes`, `sync_handshake`;
+/// `net::fixture::holding`): a connection past either count is closed as it
+/// is accepted, and a peer dribbling its hello a byte at a time is cut when
+/// one saying nothing is.
+#[test]
+fn the_sync_listener_closes_a_connection_past_its_counts_and_cuts_a_dribbled_handshake() {
+    let authority = Authority::new();
+    let (short, within) = (Duration::from_millis(200), Duration::from_millis(800));
+    let timing = Timing {
+        connections: 2,
+        handshake: within,
+        ..Timing::default()
+    };
+    let one = TestNode::join_timed(&name(0), &authority, timing);
+    let at = one.plane.as_ref().expect("joined").address();
+    // Before the connects: the listener's deadline runs from each accept.
+    let began = Instant::now();
+    let mut slow = Dribbling::to(at, WITHIN);
+    let mut quiet = silent(at, short);
+    let mut third = silent(at, WITHIN);
+    assert!(closed(&mut third), "the third connection is closed");
+    assert!(!closed(&mut quiet), "the silent one taken is held");
+    assert!(
+        closed(&mut slow.tcp),
+        "the slow one is cut, though it never stops"
+    );
+    let cut = began.elapsed();
+    assert!(
+        cut >= within && cut < within * 4,
+        "cut after {cut:?}, the deadline {within:?}"
+    );
+
+    let timing = Timing {
+        handshakes: 1,
+        ..Timing::default()
+    };
+    let two = TestNode::join_timed(&name(1), &authority, timing);
+    let at = two.plane.as_ref().expect("joined").address();
+    let mut first = silent(at, short);
+    let mut second = silent(at, WITHIN);
+    assert!(closed(&mut second), "the second handshake is refused");
+    assert!(!closed(&mut first), "the first is held");
 }

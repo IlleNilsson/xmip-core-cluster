@@ -167,6 +167,24 @@ impl TestNode {
         identity: tls::Identity,
         membership: Arc<dyn Membership>,
     ) -> Self {
+        Self::joined(name, listener, (identity, membership), Timing::default())
+    }
+
+    /// Node `name` joins alone, on a sync listener of its own bounded by
+    /// `timing`: a member of no roster, so nothing links to it but a test.
+    #[must_use]
+    pub fn join_timed(name: &str, authority: &Authority, timing: Timing) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a sync listener");
+        let membership: Arc<dyn Membership> = Arc::new(Roster::default());
+        Self::joined(name, listener, (authority.identity(), membership), timing)
+    }
+
+    fn joined(
+        name: &str,
+        listener: TcpListener,
+        (identity, membership): (tls::Identity, Arc<dyn Membership>),
+        timing: Timing,
+    ) -> Self {
         let hub = Hub::new(Vec::new());
         let folder = Folder::new(&format!("cluster-sync-{name}"));
         let audit = ProgramAudit::new("xmip-core-cluster tests", Some(FileSink::new(&*folder)));
@@ -178,7 +196,7 @@ impl TestNode {
                 listener,
                 identity,
                 membership,
-                timing: Timing::default(),
+                timing,
                 audit: audit.clone(),
                 clock: Arc::clone(&clock) as Arc<dyn Clock>,
             },

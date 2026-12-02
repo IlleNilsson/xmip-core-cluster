@@ -32,8 +32,8 @@ of the cluster takes. Platform since 2026-11-13, mounted at
 - **`Timing`** — every bound the sync plane keeps, each a `[tuning]` key
   per cluster and per node (`sync_beat`, `sync_silence`, `sync_handshake`,
   `sync_watch`, `sync_connect`, `sync_write`, `sync_retry`,
-  `sync_retry_most`, `sync_follow`), its defaults the constants in
-  `timing.rs`.
+  `sync_retry_most`, `sync_follow`, `sync_connections`,
+  `sync_handshakes`), its defaults the constants in `timing.rs`.
 
 All of that is the crate's pure part: it opens no socket, starts no thread
 and reads no clock, so `xmip-core-configure` and `xmip-core-persist` take
@@ -161,7 +161,16 @@ cluster's door (ADR-0065); it hands every frame to the Event conversation
 listener is unheard, and said so; so is one silent for `sync_silence`,
 counted on the Clock the node joined with (`sync::Joining::clock`,
 `net::watched`; ADR-0068, amendment 2026-11-15), which a test steps past
-the silence with no sleep. Held by `tests/sync.rs` (nodes in this
+the silence with no sleep. The sync listener is bounded as every listener
+of Xmip's own parts is (`net::accepting`, `tls::bounded`): at most
+`sync_connections` at once (256), `sync_handshakes` of them in their
+handshake (32), a connection past either closed as it is accepted and the
+first of a run told to the node's audit, each handshake done within
+`sync_handshake` in all, however it is read, and a failed accept asked
+again after a pause. Until 2026-12-02 it took every connection on a thread
+of its own, bounded a handshake read by read, and asked a failed accept
+again at once (the outside review of 2026-11-28, on unbounded accepts; ADR-0031,
+amendment 2026-12-02). Held by `tests/sync.rs` (nodes in this
 process) and `tests/sync_process.rs` (nodes in processes of their own,
 each one's temporary directory the cluster's folder, so a node the test
 kills leaves no folder behind).

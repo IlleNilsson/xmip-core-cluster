@@ -18,8 +18,20 @@ pub const BEAT: Duration = Duration::from_secs(1);
 /// `[tuning] sync_silence`.
 pub const SILENCE: Duration = Duration::from_secs(3);
 
-/// The most a TLS handshake waits on the peer: `[tuning] sync_handshake`.
+/// How long a link's TLS handshake may take: `[tuning] sync_handshake`. In
+/// all where the sync listener answers it, however it is read
+/// (`tls::bounded`); each read where a node links to another.
 pub const HANDSHAKE: Duration = Duration::from_secs(5);
+
+/// The most connections the sync listener answers at once: `[tuning]
+/// sync_connections`. Each other member links to it once, so a cluster of
+/// up to 257 nodes is within it; one past it is closed as it is accepted.
+pub const CONNECTIONS: usize = 256;
+
+/// Of them, the most in their handshake at once: `[tuning]
+/// sync_handshakes`, as many as an operate listener takes. One past it is
+/// closed as it is accepted.
+pub const HANDSHAKES: usize = 32;
 
 /// How often a read waiting on the socket looks whether its side is
 /// ending: `[tuning] sync_watch`. An arriving byte wakes it at once; this
@@ -57,6 +69,8 @@ pub struct Timing {
     pub retry: Duration,
     pub retry_most: Duration,
     pub follow: Duration,
+    pub connections: usize,
+    pub handshakes: usize,
 }
 
 impl Default for Timing {
@@ -73,6 +87,8 @@ impl Default for Timing {
             retry: RETRY,
             retry_most: RETRY_MOST,
             follow: FOLLOW,
+            connections: CONNECTIONS,
+            handshakes: HANDSHAKES,
         }
     }
 }
@@ -98,6 +114,11 @@ mod tests {
             [CONNECT, WRITE, RETRY, RETRY_MOST]
         );
         assert_eq!(timing.follow, FOLLOW);
+        assert_eq!(
+            (timing.connections, timing.handshakes),
+            (CONNECTIONS, HANDSHAKES)
+        );
+        assert!(timing.handshakes <= timing.connections);
         assert!(
             timing.beat < timing.silence,
             "a beat comes before silence is taken"

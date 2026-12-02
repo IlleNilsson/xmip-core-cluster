@@ -10,6 +10,17 @@
 //! before it says anything. A connection is two threads, no async runtime:
 //! one reads what the peer wants and hands it to the hub's tap, one writes
 //! what the tap says to write as it is raised (`sync::link::Tap`).
+//!
+//! **It is bounded** as every listener of Xmip's own parts is
+//! (`net::accepting`, `tls::bounded`): at most `[tuning] sync_connections`
+//! at once, `sync_handshakes` of them in their handshake, a connection past
+//! either closed as it is accepted and the first of a run of them told to
+//! the node's audit; a handshake done within `sync_handshake` in all,
+//! however it is read; and a failed accept asked again after a pause. Until
+//! 2026-12-02 each connection had a thread before its peer was known, its
+//! handshake bounded read by read, and a failed accept was asked again at
+//! once (the outside review of 2026-11-28, on unbounded accepts; ADR-0031, amendment
+//! 2026-12-02).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -24,6 +35,7 @@ use super::link::{self, ALPN, Tap};
 use crate::delivery::audit_trail::noted;
 use crate::delivery::hub::Hub;
 use audit::program_audit::ProgramAudit;
+use net::accepting::{Counts, Limits, Refused, Taken};
 use net::watched::Watched;
 use xcore::{Clock, Severity};
 
@@ -49,7 +61,7 @@ pub(super) type Serves<'a> = (
     &'a Arc<dyn Clock>,
 );
 
-/// What every connection shares.
+/// What every connection shares, and what the listener takes at once.
 struct Serve {
     hub: Hub,
     config: Arc<tls::ServerConfig>,
@@ -57,6 +69,7 @@ struct Serve {
     stopping: AtomicBool,
     audit: ProgramAudit,
     clock: Arc<dyn Clock>,
+    counts: Counts,
 }
 
 /// The sync listener, serving until it is stopped.
@@ -81,6 +94,11 @@ impl Serving {
             stopping: AtomicBool::new(false),
             audit: audit.clone(),
             clock: Arc::clone(clock),
+            counts: Counts::new(Limits {
+                connections: timing.connections,
+                handshakes: timing.handshakes,
+                handshake_within: timing.handshake,
+            }),
         });
         let served: Served = Arc::default();
         let accepting = {
@@ -126,41 +144,69 @@ impl Drop for Serving {
     }
 }
 
+/// Each connection accepted answered on a thread of its own, within the
+/// listener's counts: one past them closed as it is accepted.
 fn accept(listener: &TcpListener, serve: &Arc<Serve>, served: &Served) {
-    loop {
+    net::accepting::each(
         // bounded: a sync listener waits as long as its node runs; a stop wakes it
-        let accepted = listener.accept();
-        if serve.stopping.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok((connection, peer)) = accepted else {
-            continue;
-        };
-        let serve = Arc::clone(serve);
-        let Ok(thread) = std::thread::Builder::new()
-            .name("xmip-event-link".to_string())
-            .spawn(move || answer(connection, peer, &serve))
-        else {
-            continue;
-        };
-        let mut served = served.locked();
-        served.retain(|thread| !thread.is_finished());
-        served.push(thread);
+        || listener.accept(),
+        || serve.stopping.load(Ordering::SeqCst),
+        |(connection, peer)| {
+            let taken = match serve.counts.take() {
+                Ok(taken) => taken,
+                Err(refusal) => return refused(serve, peer, refusal),
+            };
+            let serve = Arc::clone(serve);
+            let Ok(thread) = std::thread::Builder::new()
+                .name("xmip-event-link".to_string())
+                .spawn(move || answer(connection, peer, taken, &serve))
+            else {
+                return;
+            };
+            let mut served = served.locked();
+            served.retain(|thread| !thread.is_finished());
+            served.push(thread);
+        },
+    );
+}
+
+/// A connection from `peer` closed for going past a bound, told to the
+/// audit where it is the first since one was taken.
+fn refused(serve: &Serve, peer: SocketAddr, refused: Refused) {
+    if refused.first {
+        let Refused { bound, most, .. } = refused;
+        let message = format!(
+            "refused: the sync listener takes {most} {bound} at once ([tuning] sync_{bound}); \
+             every connection past them is closed until one ends"
+        );
+        said(serve, peer, Severity::Warning, &message);
     }
 }
 
-/// One link: the handshake, then what the peer wants read on this thread
-/// and what it wants written on another, until either side ends.
-fn answer(connection: TcpStream, peer: SocketAddr, serve: &Arc<Serve>) {
+/// One link: the handshake, finished within `taken`'s deadline in all and
+/// counted until it has, then what the peer wants read on this thread and
+/// what it wants written on another, until either side ends; the link
+/// counted until it ends.
+fn answer(connection: TcpStream, peer: SocketAddr, taken: Taken, serve: &Arc<Serve>) {
+    let Taken {
+        connection: _counted,
+        handshake,
+        within,
+    } = taken;
     let timing = serve.timing;
-    let settled = connection
+    let stopped = || serve.stopping.load(Ordering::SeqCst);
+    let split = connection
         .set_nodelay(true)
-        .and_then(|()| connection.set_read_timeout(Some(timing.handshake)))
-        .and_then(|()| connection.set_write_timeout(Some(timing.write)));
-    let split = settled
         .map_err(|error| error.to_string())
         .and_then(|()| tls::server(connection, Arc::clone(&serve.config)).map_err(|e| e.message))
-        .and_then(|guarded| tls::duplex::split(guarded).map_err(|e| e.message))
+        .and_then(|mut guarded| {
+            tls::bounded::handshaken(&mut guarded, within, (timing.watch, &stopped))
+                .map_err(|unanswered| tls::TlsError::from(unanswered).message)?;
+            drop(handshake);
+            let written = guarded.sock.set_write_timeout(Some(timing.write));
+            written.map_err(|error| error.to_string())?;
+            tls::duplex::split(guarded).map_err(|e| e.message)
+        })
         .and_then(|split| {
             let watched = split.reading.socket().set_read_timeout(Some(timing.watch));
             watched.map(|()| split).map_err(|error| error.to_string())
