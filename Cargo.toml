@@ -3,7 +3,7 @@ name = "xmip-core-cluster"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-cluster"
+repository = "https://github.com/xmip-io/xmip-core-cluster"
 description = "The Xmip Cluster: its members, the placement of work on the nodes whose capability satisfies it, the one rotation every round robin takes, the delivery of Events to the subscribers that asked for them, and the sync plane that links its nodes (ADR-0058, ADR-0065, ADR-0067)."
 
 [dependencies]
