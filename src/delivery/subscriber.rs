@@ -167,7 +167,8 @@ pub fn refused(
 pub mod fixture {
     use context::{AuthenticatedIdentity, Verified};
     use party::Party;
-    use xcore::{Clock, Established, PartyId, SystemClock, mechanism};
+    use xcore::mechanism::stand_in;
+    use xcore::{Clock, Established, PartyId, SystemClock};
 
     use super::{ProgramAudit, Subscriber};
 
@@ -185,7 +186,7 @@ pub mod fixture {
     #[must_use]
     pub fn subscriber(party: &Party, audit: ProgramAudit) -> Subscriber {
         let caller = AuthenticatedIdentity::new(
-            mechanism::peer_credentials(),
+            stand_in::peer_credentials(),
             "tester",
             Established::Detected,
             Verified::Proven,
@@ -204,7 +205,8 @@ mod tests {
     use context::Verified;
     use file::temporary::Folder;
     use std::path::Path;
-    use xcore::{Established, Layer, mechanism};
+    use xcore::mechanism::stand_in;
+    use xcore::{Established, Layer};
 
     struct Only(&'static str);
 
@@ -265,7 +267,7 @@ mod tests {
         let declared = Party::new(PartyId::new(7), None, "operations");
         let caller = |verified, party: Option<u128>| {
             let identity = AuthenticatedIdentity::new(
-                mechanism::peer_credentials(),
+                stand_in::peer_credentials(),
                 r"CORP\jane",
                 Established::Detected,
                 verified,
@@ -302,7 +304,7 @@ mod tests {
         let at = Folder::new("cluster-refused");
         let audit = audit(&at);
         let caller = AuthenticatedIdentity::new(
-            mechanism::peer_credentials(),
+            stand_in::peer_credentials(),
             "nobody-held",
             Established::Detected,
             Verified::Proven,

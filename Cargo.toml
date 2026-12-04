@@ -68,8 +68,9 @@ sync = ["delivery", "dep:tls"]
 # event-wire tests. It keeps a test's helper out of a node's build and
 # guards nothing: any code linked into a process can build a proven
 # identity, and the gate that proves a subscriber is the runtime's
-# (ADR-0019, amendment 2026-11-11).
-test-support = ["delivery"]
+# (ADR-0019, amendment 2026-11-11). Its caller's mechanism is a stand-in, as
+# no module's declaration is linked here (`xcore::mechanism::stand_in`).
+test-support = ["delivery", "xcore/test-support"]
 
 # The sync plane over real nodes: the test cluster in this process, and in
 # processes of their own.
